@@ -313,9 +313,18 @@ scan and waits for it, which takes a few seconds.
 ```
 web/server.py                  Python standard-library server on 127.0.0.1:3115
 web/index.html                 the page, no build step
+web/manifest.webmanifest       makes the page installable as an app
+web/sw.js                      opens the page without a connection
+web/icon.svg, web/*.png        the app icon, the PNGs rendered from the SVG
 web/claude-host-web.service    systemd unit
 web/nginx.conf                 HTTPS proxy, with crew.example.com to replace
 ```
+
+The page installs as an app over HTTPS: Install App in Chrome's menu on Android
+or desktop, Share then Add to Home Screen in Safari on iOS. An iOS app keeps its
+own cookies, so it asks for the password once more. The service worker caches
+only the page, never session data, and a new version shows the next time the app
+opens.
 
 It signs in with one password. The server keeps a PBKDF2 hash of it and issues a
 30-day login token in an HttpOnly cookie. Five wrong passwords from one address

@@ -6,6 +6,10 @@
 <meta name="theme-color" content="#181715" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
 <title>Claude Host</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Claude Host">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -39,7 +43,7 @@ body {
 }
 .skip { position: absolute; left: -9999px; }
 .skip:focus-visible { left: 16px; top: 16px; background: var(--btn); color: var(--btn-text); padding: 8px 12px; border-radius: 8px; z-index: 10; }
-main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+main { max-width: 720px; margin: 0 auto; padding: 24px max(16px, env(safe-area-inset-right)) calc(64px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-bottom: 32px; }
 header h1 { white-space: nowrap; }
 .hdr-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
@@ -153,6 +157,8 @@ input[type=password], textarea {
 input[type=password] { height: 40px; }
 textarea { min-height: 120px; resize: vertical; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 20px; }
+/* iOS zooms the page when a focused field's text is under 16px. */
+@media (pointer: coarse) { select, select.mono, input, input.mono, input[type], textarea { font-size: 16px; } }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -167,6 +173,11 @@ textarea { min-height: 120px; resize: vertical; }
     <p class="err" id="loginErr" aria-live="polite"></p>
     <button type="submit" id="loginBtn">Sign In</button>
   </form>
+</section>
+<section class="login" id="offline" hidden>
+  <h1>Claude Host</h1>
+  <p class="alert" role="alert">Can’t reach the server.</p>
+  <button type="button" id="retry">Try Again</button>
 </section>
 <a class="skip" href="#sessions">Skip to Sessions</a>
 <main id="app" hidden>
@@ -595,8 +606,12 @@ function renderDupes() {
   }));
 }
 
+function showOnly(view) {
+  for (const id of ["login", "offline", "app"]) $(id).hidden = id !== view;
+}
+
 function showLogin() {
-  $("app").hidden = true; $("login").hidden = false; $("dlg").open && $("dlg").close();
+  showOnly("login"); $("dlg").open && $("dlg").close();
   $("password").focus();
 }
 
@@ -605,14 +620,17 @@ async function load(fresh) {
     const r = await fetch(fresh === true ? "/api/state?fresh=1" : "/api/state", { cache: "no-store" });
     if (r.status === 401) return showLogin();
     const j = await r.json();
-    $("login").hidden = true; $("app").hidden = false;
+    showOnly("app");
     if (!j.data) { $("updated").textContent = j.error ? "Status failed. Retrying…" : "Loading…"; return; }
     S = j.data; lastUpdated = j.updated;
     const px = S.defaults.title_prefix;
     if (px) for (const k of ["sessions", "saved_stopped", "conversations"])
       for (const x of S[k] || []) if (x.title && x.title.startsWith(px)) x.title = x.title.slice(px.length).trimStart();
     renderLists(); renderDefaults(); renderUpdated();
-  } catch { $("updated").textContent = "Offline. Retrying…"; }
+  } catch {
+    $("updated").textContent = "Offline. Retrying…"; lastUpdated = 0;
+    if (!S && $("login").hidden) showOnly("offline");
+  }
 }
 
 $("loginForm").addEventListener("submit", async (e) => {
@@ -676,6 +694,12 @@ $("relabel").addEventListener("click", (e) => runButton(e.currentTarget, "fleet:
 $("updateClaude").addEventListener("click", () => confirmFleet("update"));
 $("newSession").addEventListener("click", newSession);
 $("dlg").addEventListener("click", (e) => { if (e.target === $("dlg")) $("dlg").close(); });
+
+$("retry").addEventListener("click", load);
+// A phone freezes the timers of an app in the background, so read again on return.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+window.addEventListener("online", load);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 
 load(); setInterval(load, 10000); setInterval(renderUpdated, 1000);
 </script>

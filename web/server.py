@@ -32,6 +32,18 @@ TOKEN_DAYS = 30
 ENV = {**os.environ, "HOME": str(Path.home()),
        "PATH": f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}:/usr/local/bin:/usr/bin:/bin"}
 
+HTML = "text/html; charset=utf-8"
+PAGE_FILES = {
+    "/": ("index.html", HTML),
+    "/index.html": ("index.html", HTML),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+}
+
 MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
           "claude-fable-5-1", "claude-haiku-4-5", "opus", "sonnet", "fable", "haiku")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -267,10 +279,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send(self, code, body, ctype="application/json", headers=()):
+    def send(self, code, body, ctype="application/json; charset=utf-8", headers=()):
         raw = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
-        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -299,8 +311,10 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(min(n, 8192)) or b"{}")
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            return self.send(200, (ROOT / "index.html").read_bytes(), "text/html")
+        page_file = PAGE_FILES.get(self.path.partition("?")[0])
+        if page_file:
+            name, ctype = page_file
+            return self.send(200, (ROOT / name).read_bytes(), ctype)
         if self.path in ("/api/state", "/api/state?fresh=1"):
             if not self.authed():
                 return self.send(401, '{"error":"login"}')
