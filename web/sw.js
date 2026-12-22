@@ -27,3 +27,28 @@ async function latestPage() {
     return (await cache.match("/")) || Response.error();
   }
 }
+
+self.addEventListener("push", (event) => event.waitUntil(showWaitingSessions()));
+
+// A push carries no text. Browsers require a notification for each one, so a
+// session that was answered in the meantime, or an expired login, still shows one.
+async function showWaitingSessions() {
+  const waiting = await waitingSessions().catch(() => []);
+  if (!waiting.length) return notify({ title: "A session needs you", tag: "claude-host", url: "/" });
+  await Promise.all(waiting.map((s) => notify({ title: `${s.title || s.id.slice(0, 8)} needs you`, tag: s.session, url: s.remote_url || "/" })));
+}
+
+async function waitingSessions() {
+  const response = await fetch("/api/state", { cache: "no-store" });
+  if (!response.ok) throw new Error(`The server answered ${response.status}`);
+  return (await response.json()).data.sessions.filter((s) => s.state === "dialog");
+}
+
+function notify({ title, tag, url }) {
+  return self.registration.showNotification(title, { tag, icon: "/icon-192.png", data: { url } });
+}
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow(event.notification.data.url));
+});

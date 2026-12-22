@@ -312,6 +312,7 @@ scan and waits for it, which takes a few seconds.
 
 ```
 web/server.py                  Python standard-library server on 127.0.0.1:3115
+web/push.py                    sends the notifications, signed with openssl
 web/index.html                 the page, no build step
 web/manifest.webmanifest       makes the page installable as an app
 web/sw.js                      opens the page without a connection
@@ -325,6 +326,14 @@ or desktop, Share then Add to Home Screen in Safari on iOS. An iOS app keeps its
 own cookies, so it asks for the password once more. The service worker caches
 only the page, never session data, and a new version shows the next time the app
 opens.
+
+Notify When a Session Needs You, under This Device, turns on notifications for
+that phone or browser. One arrives within about 15 seconds of a session opening
+a question or a permission prompt, and tapping it opens the session. On iOS the
+switch shows only in the installed app, on iOS 16.4 or later. The push message is empty and
+the app reads the session title from your server, so the browser's push service
+never sees one. A device stops getting them when its login ends, after 30 days
+or on Sign Out, and starts again at the next login.
 
 It signs in with one password. The server keeps a PBKDF2 hash of it and issues a
 30-day login token in an HttpOnly cookie. Five wrong passwords from one address

@@ -21,12 +21,16 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import push
+
 HOST, PORT = "127.0.0.1", int(os.environ.get("CREW_WEB_PORT", "3115"))
 ROOT = Path(__file__).resolve().parent
 CREW = os.environ.get("CREW_BIN", str(ROOT.parent / "bin" / "claude-host"))
 CONFIG = Path(os.environ.get("CREW_WEB_CONFIG", Path.home() / ".config" / "claude-host-web"))
 PASSWORD_FILE = CONFIG / "password"
 TOKENS_FILE = CONFIG / "tokens.json"
+PUSH_KEY_FILE = CONFIG / "push-key.pem"
+PUSH_FILE = CONFIG / "push.json"
 REFRESH_S = 15
 TOKEN_DAYS = 30
 ENV = {**os.environ, "HOME": str(Path.home()),
@@ -44,7 +48,7 @@ PAGE_FILES = {
     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
 }
 
-MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5",
+MODELS = ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5",
           "claude-fable-5-1", "claude-haiku-4-5", "opus", "sonnet", "fable", "haiku")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
@@ -110,10 +114,11 @@ class Tokens:
         return token
 
     def valid(self, token):
-        if not token:
-            return False
+        return bool(token) and self.valid_digest(self.digest(token))
+
+    def valid_digest(self, digest):
         with self.lock:
-            return self.t.get(self.digest(token), 0) > time.time()
+            return self.t.get(digest, 0) > time.time()
 
     def revoke(self, token):
         with self.lock:
@@ -121,7 +126,47 @@ class Tokens:
                 self._save()
 
 
+class Subscriptions:
+    """Devices that get a push, each tied to the login that added it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            self.login_by_endpoint = json.loads(PUSH_FILE.read_text())
+        except FileNotFoundError:
+            self.login_by_endpoint = {}
+
+    def _save(self):
+        write_private(PUSH_FILE, json.dumps(self.login_by_endpoint))
+
+    def add(self, endpoint, login):
+        with self.lock:
+            self.login_by_endpoint[endpoint] = login
+            self._save()
+
+    def remove(self, endpoint):
+        with self.lock:
+            if self.login_by_endpoint.pop(endpoint, None) is not None:
+                self._save()
+
+    def push_all(self):
+        with self.lock:
+            devices = list(self.login_by_endpoint.items())
+        for endpoint, login in devices:
+            if not TOKENS.valid_digest(login):
+                self.remove(endpoint)
+                continue
+            try:
+                status = push.send(endpoint, PUSH_KEY_FILE)
+            except OSError as e:
+                status = e
+            print(f"push host={push.urlsplit(endpoint).netloc} status={status}", flush=True)
+            if status in (404, 410):    # the browser dropped this subscription
+                self.remove(endpoint)
+
+
 TOKENS = None
+SUBSCRIPTIONS = None
 _fails = {}          # ip -> [failure times]
 _fails_lock = threading.Lock()
 FAIL_LIMIT, FAIL_WINDOW = 5, 900
@@ -157,9 +202,20 @@ def refresh():
     with _lock:
         if data is not None:
             if started >= _state.get("started", 0):
+                if newly_waiting(_state["data"], data):
+                    threading.Thread(target=SUBSCRIPTIONS.push_all, daemon=True).start()
                 _state.update(data=data, updated=time.time(), started=started, error=None)
         else:
             _state["error"] = out[-300:]
+
+
+def newly_waiting(before, after):
+    """Sessions that opened a question or permission prompt since the last scan."""
+    if before is None:
+        return set()
+    waiting_before, waiting_after = ({s["session"] for s in d["sessions"] if s["state"] == "dialog"}
+                                     for d in (before, after))
+    return waiting_after - waiting_before
 
 
 def refresher():
@@ -326,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             with _lock:
-                body = json.dumps({**_state, "now": time.time()})
+                body = json.dumps({**_state, "now": time.time(), "push_key": push.public_key(PUSH_KEY_FILE)})
             return self.send(200, body)
         self.send(404, '{"error":"not found"}')
 
@@ -344,6 +400,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             TOKENS.revoke(self.token())
             return self.send(200, '{"ok":true}', headers=[("Set-Cookie", cookie("", 0))])
+        if self.path == "/api/push":
+            return self.push_device(a)
         if self.path != "/api/action":
             return self.send(404, '{"error":"not found"}')
         if not self.authed():
@@ -360,6 +418,18 @@ class Handler(BaseHTTPRequestHandler):
         _wake.set()
         self.send(200 if ok else (code if code >= 400 else 500),
                   json.dumps({"ok": ok, "message": msg if ok else None, "output": out[-2000:]}))
+
+    def push_device(self, a):
+        if not self.authed():
+            return self.send(401, '{"error":"login"}')
+        endpoint = str(a.get("endpoint", ""))
+        if not endpoint.startswith("https://"):
+            return self.send(400, '{"error":"The push endpoint is an https address."}')
+        if a.get("on") is True:
+            SUBSCRIPTIONS.add(endpoint, TOKENS.digest(self.token()))
+        else:
+            SUBSCRIPTIONS.remove(endpoint)
+        self.send(200, '{"ok":true}')
 
     def login(self, a):
         ip = self.ip()
@@ -392,6 +462,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if not PASSWORD_FILE.exists():
         sys.exit(f"No password yet. Run: python3 {__file__} set-password")
+    if not PUSH_KEY_FILE.exists():
+        write_private(PUSH_KEY_FILE, push.new_private_key())
     TOKENS = Tokens()
+    SUBSCRIPTIONS = Subscriptions()
     threading.Thread(target=refresher, daemon=True).start()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

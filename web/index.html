@@ -244,16 +244,22 @@ textarea { min-height: 120px; resize: vertical; }
     <button class="ghost" type="button" id="restartAll">Restart All…</button>
     <button class="ghost" type="button" id="updateClaude">Update Claude Code…</button>
   </div>
+  <section id="device" hidden>
+    <h2>This Device</h2>
+    <label class="switch"><input type="checkbox" id="notify"> Notify When a Session Needs You</label>
+    <p class="muted" id="notifyBlocked" hidden>Notifications are blocked in this browser’s settings.</p>
+  </section>
 </main>
 
 <dialog id="dlg" aria-labelledby="dlgTitle"><div class="dlg" id="dlgBody"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
-const MODELS = ["claude-opus-5-5","claude-opus-5","claude-sonnet-5-5","claude-sonnet-5","claude-fable-5-1","claude-haiku-4-5"];
+const MODELS = ["claude-opus-5-6","claude-opus-5-5","claude-opus-5","claude-sonnet-5-6","claude-sonnet-5-5","claude-sonnet-5","claude-fable-5-1","claude-haiku-4-5"];
 const PERMS = ["auto","acceptEdits","manual","plan","dontAsk","bypassPermissions"];
 const EFFORTS = ["low","medium","high","xhigh","max"];
 const STATE_LABEL = { working: "Working", idle: "Idle", dialog: "Needs You", draft: "Unsent Draft", waiting: "Background Task" };
+let pushKey = null;
 let S = null, lastUpdated = 0, dirty = false;
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs = {}, ...kids) => {
@@ -611,6 +617,7 @@ function showOnly(view) {
 }
 
 function showLogin() {
+  pushKey = null;
   showOnly("login"); $("dlg").open && $("dlg").close();
   $("password").focus();
 }
@@ -622,6 +629,7 @@ async function load(fresh) {
     const j = await r.json();
     showOnly("app");
     if (!j.data) { $("updated").textContent = j.error ? "Status failed. Retrying…" : "Loading…"; return; }
+    if (!pushKey) { pushKey = j.push_key; showNotifySwitch(); }
     S = j.data; lastUpdated = j.updated;
     const px = S.defaults.title_prefix;
     if (px) for (const k of ["sessions", "saved_stopped", "conversations"])
@@ -632,6 +640,44 @@ async function load(fresh) {
     if (!S && $("login").hidden) showOnly("offline");
   }
 }
+
+// iOS offers push only to the installed app, so the switch stays hidden elsewhere.
+async function showNotifySwitch() {
+  if (!("PushManager" in window)) return;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  const isBlocked = Notification.permission === "denied";
+  $("notify").checked = !!subscription && !isBlocked;
+  $("notify").disabled = isBlocked;
+  $("notifyBlocked").hidden = !isBlocked;
+  $("device").hidden = false;
+  // Each login has its own token, and the server drops a device with its token.
+  if (subscription) await savePush(subscription, true);
+}
+
+async function savePush(subscription, on) {
+  const r = await post("/api/push", { endpoint: subscription.endpoint, on });
+  if (!r.ok) throw new Error(`The server answered ${r.status}`);
+}
+
+async function setNotify(on) {
+  const { pushManager } = await navigator.serviceWorker.ready;
+  if (on) {
+    if (await Notification.requestPermission() !== "granted") return;
+    const key = Uint8Array.from(atob(pushKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    await savePush(await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }), true);
+  } else {
+    const subscription = await pushManager.getSubscription();
+    if (subscription) { await savePush(subscription, false); await subscription.unsubscribe(); }
+  }
+}
+
+$("notify").addEventListener("change", async (e) => {
+  e.target.disabled = true;
+  try { await setNotify(e.target.checked); }
+  catch (error) { toast(`Notifications did not change: ${error.message}`); }
+  finally { e.target.disabled = false; await showNotifySwitch(); }
+});
 
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
