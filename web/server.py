@@ -32,6 +32,8 @@ TOKENS_FILE = CONFIG / "tokens.json"
 PUSH_KEY_FILE = CONFIG / "push-key.pem"
 PUSH_FILE = CONFIG / "push.json"
 REFRESH_S = 15
+STATUS_CHECK_S = 1
+SESSION_FILES = Path.home() / ".claude" / "sessions"
 TOKEN_DAYS = 30
 ENV = {**os.environ, "HOME": str(Path.home()),
        "PATH": f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}:/usr/local/bin:/usr/bin:/bin"}
@@ -220,13 +222,28 @@ def newly_waiting(before, after):
 
 def refresher():
     while True:
+        changes_before = session_file_times()
         try:
             refresh()
         except Exception as e:
             with _lock:
                 _state["error"] = str(e)
-        _wake.wait(REFRESH_S)
+        deadline = time.time() + REFRESH_S
+        while time.time() < deadline and session_file_times() == changes_before:
+            if _wake.wait(STATUS_CHECK_S):
+                break
         _wake.clear()
+
+
+def session_file_times():
+    """Claude Code rewrites a session's file when its status changes."""
+    times = {}
+    for path in SESSION_FILES.glob("*.json"):
+        try:
+            times[path.name] = path.stat().st_mtime_ns
+        except FileNotFoundError:    # the session ended between the two calls
+            pass
+    return times
 
 
 def known(kind):

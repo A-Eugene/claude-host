@@ -747,7 +747,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) load
 window.addEventListener("online", load);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 
-load(); setInterval(load, 10000); setInterval(renderUpdated, 1000);
+load(); setInterval(load, 5000); setInterval(renderUpdated, 1000);
 </script>
 </body>
 </html>

@@ -454,43 +454,36 @@ refuse_self() {
      'claude-host restart' does the same for every session at once."
 }
 
-# Background tool shells a claude process started and still runs: a monitor, or a
-# command run in the background. Each is a child of claude, and stop_claude_in
-# ends it along with claude. MCP servers are children too, but are not tool
-# shells. $1=claude pid
-bg_tasks() {
-  local c n=0
-  for c in $(pgrep -P "$1" 2>/dev/null); do
-    tr '\0' ' ' 2>/dev/null < "/proc/$c/cmdline" | grep -q '/\.claude/shell-snapshots/' && n=$((n + 1))
-  done
-  echo "$n"
-}
-
-# What a session is doing: stopped, idle, working, dialog (a question or
-# permission prompt is waiting), draft (unsent text in the input box) or waiting
-# (between turns, with a background task of its own still running). Call after
-# scan_sessions.
+# What a session is doing: stopped, idle, working, dialog (a question, a
+# permission prompt or a menu is open), draft (unsent text in the input box) or
+# waiting (between turns, with a background task of its own still running). Call
+# after scan_sessions.
 sess_activity() {       # $1=session
-  local s="$1" pid="${PID_OF_SESS[$1]:-}" busy="" box scr
+  local s="$1" pid="${PID_OF_SESS[$1]:-}" status="" box background=""
   [ -n "$pid" ] || { echo stopped; return 0; }
-  # Claude Code keeps live state per process in ~/.claude/sessions/<pid>.json.
-  local sf="$HOME/.claude/sessions/$pid.json"
-  if [ -f "$sf" ]; then
-    busy=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("status",""))' "$sf" 2>/dev/null || true)
+  # Claude Code keeps its own live status in ~/.claude/sessions/<pid>.json, and
+  # calls a running background command or monitor "shell".
+  status=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("status",""))' \
+    "$HOME/.claude/sessions/$pid.json" 2>/dev/null || true)
+  # The file does not exist yet while a startup prompt such as folder trust is
+  # open. The conversation can quote these words, so read only the last line.
+  if [ -z "$status" ]; then
+    case "$(tmux capture-pane -p -J -t "$s" 2>/dev/null | grep -v '^\s*$' | tail -1 | tr '[:upper:]' '[:lower:]')" in
+      *"esc to cancel"*|*"enter to confirm"*) status=waiting ;;
+      *"esc to interrupt"*) status=busy ;;
+    esac
   fi
-  # Dialogs sit at the bottom; conversation text above them can quote the same
-  # words, so read only the last lines.
-  scr=$(tmux capture-pane -p -J -t "$s" 2>/dev/null | grep -v '^\s*$' | tail -8 || true)
-  if grep -qE 'Enter to (confirm|select|continue)|Esc to cancel' <<<"$scr"; then echo dialog
-  elif [ "$busy" = busy ] || grep -q 'esc to interrupt' <<<"$scr"; then echo working
-  else
-    # Past prompts in the conversation carry the same mark as the input box, so
-    # read only the box itself.
-    box=$(input_box "$s")
-    if [ -n "$box" ] && [ "$box" != "<<no-input-box>>" ]; then echo draft
-    elif [ "$(bg_tasks "$pid")" -gt 0 ]; then echo waiting
-    else echo idle; fi
-  fi
+  case "$status" in
+    busy)    echo working; return 0 ;;
+    waiting) echo dialog; return 0 ;;
+    shell)   background=1 ;;
+  esac
+  # Past prompts in the conversation carry the same mark as the input box, so
+  # read only the box itself.
+  box=$(input_box "$s")
+  if [ -n "$box" ] && [ "$box" != "<<no-input-box>>" ]; then echo draft
+  elif [ -n "$background" ]; then echo waiting
+  else echo idle; fi
 }
 
 # What a session in this state loses when it is stopped. Empty for an idle one.

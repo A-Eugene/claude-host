@@ -306,8 +306,9 @@ holds no crew logic of its own. Model and effort for a single session are
 changed inside that session, through remote control. The page changes the
 defaults.
 
-The server runs `claude-host status --json` every 15 seconds and after each
-action, and the page reads that snapshot every 10 seconds. Refresh runs a new
+The server runs `claude-host status --json` every 15 seconds, after each
+action and when a session changes status, and the page reads that snapshot every
+5 seconds. Refresh runs a new
 scan and waits for it, which takes a few seconds.
 
 ```
@@ -328,7 +329,7 @@ only the page, never session data, and a new version shows the next time the app
 opens.
 
 Notify When a Session Needs You, under This Device, turns on notifications for
-that phone or browser. One arrives within about 15 seconds of a session opening
+that phone or browser. One arrives a few seconds after a session opening
 a question or a permission prompt, and tapping it opens the session. On iOS the
 switch shows only in the installed app, on iOS 16.4 or later. The push message is empty and
 the app reads the session title from your server, so the browser's push service
